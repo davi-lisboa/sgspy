@@ -1,5 +1,4 @@
 from datetime import datetime
-from urllib.parse import quote
 
 import pandas as pd
 import requests
@@ -146,183 +145,29 @@ def _montar_url_odata(
     return prepared.url.replace("+", "%20")
 
 
-def get(
+def _consultar_sgs(
     series: int | list[int] | dict[str, int],
-    start: str | None = None,
-    end: str | None = None,
-    tidy: bool = False,
+    start: str | None,
+    end: str | None,
+    tidy: bool,
 ) -> pd.DataFrame:
-    """Consulta uma ou mais séries temporais do SGS.
-
-    Recupera os valores da API OData do Sistema Gerenciador de Séries
-    Temporais (SGS), do Banco Central do Brasil. Resultados com mais de
-    500 registros são recuperados em páginas dentro da mesma sessão HTTP.
+    """Consulta o endpoint e transforma os dados no formato público.
 
     Parameters
     ----------
     series : int, list of int, or dict of str to int
-        Código de uma série, lista de códigos ou mapeamento de nomes para
-        códigos. Os códigos devem ser inteiros positivos e não repetidos.
-        Quando um dicionário é usado, os nomes são aplicados às colunas do
-        resultado largo e incluídos na coluna `name` do resultado longo.
-    start : str or None, default None
-        Limite inferior inclusivo no formato `YYYY-MM-DD`. Se omitido, não
-        aplica limite inferior.
-    end : str or None, default None
-        Limite superior inclusivo no formato `YYYY-MM-DD`. Se omitido, não
-        aplica limite superior.
-    tidy : bool, default False
-        Se `False`, retorna uma tabela larga com uma coluna por série e as
-        datas no índice. Se `True`, retorna uma tabela longa com as colunas
-        `Data`, `CodigoSerie`, `Valor` e `DataFim`; quando `series` é um
-        dicionário, também inclui `name`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Valores retornados pelo SGS. No formato largo, o índice se chama
-        `Data` e as colunas seguem a ordem dos códigos solicitados (ou os
-        nomes fornecidos). No formato longo, cada linha representa um valor
-        de uma série em uma data. Os valores e datas mantêm a representação
-        fornecida pela API.
-
-    Raises
-    ------
-    TypeError
-        Se os argumentos tiverem tipos inválidos.
-    ValueError
-        Se os códigos ou datas forem inválidos, ou se `start` for posterior
-        a `end`.
-    requests.exceptions.RequestException
-        Se ocorrer uma falha de transporte HTTP ou uma resposta HTTP de erro.
-    KeyError
-        Se a resposta JSON não contiver a chave `value`.
-
-    Examples
-    --------
-    Consultar uma série e obter uma tabela larga:
-
-    >>> import sgspy as sgs
-    >>> ipca = sgs.get({"ipca": 433})
-    >>> ipca.columns
-    Index(['ipca'], dtype='object')
-
-    Limitar o período e obter o resultado em formato longo:
-
-    >>> dados = sgs.get([433, 1], start="2024-01-01", end="2024-12-31", tidy=True)
-    >>> dados.columns.tolist()
-    ['Data', 'CodigoSerie', 'Valor', 'DataFim']
-    """
-    codes, names = _normalizar_series(series)
-    start = _validar_data(start, "start")
-    end = _validar_data(end, "end")
-
-    if not isinstance(tidy, bool):
-        raise TypeError("tidy deve ser bool.")
-    if start is not None and end is not None and start > end:
-        raise ValueError("start não pode ser posterior a end.")
-
-    conditions = [f"CodigoSerie in ({','.join(map(str, codes))})"]
-    if start is not None:
-        conditions.append(f"Data ge {start}")
-    if end is not None:
-        conditions.append(f"Data le {end}")
-    filtro = " and ".join(conditions)
-
-    base_url = "https://www3.bcb.gov.br/sgspub/rest/odata/Valores"
-    page_size = 500
-    skip = 0
-    registros = []
-
-    with requests.Session() as session:
-        while True:
-            url = (
-                f"{base_url}?$filter={quote(filtro, safe='(),')}"
-                f"&$format=json"
-                f"&$orderby={quote('CodigoSerie,Data', safe=',')}"
-                f"&$top={page_size}&$skip={skip}"
-            )
-            response = session.get(
-                url,
-                timeout=30,
-            )
-            response.raise_for_status()
-
-            pagina = response.json()["value"]
-            registros.extend(pagina)
-
-            if len(pagina) < page_size:
-                break
-            skip += len(pagina)
-
-    df = pd.DataFrame(
-        registros,
-        columns=["CodigoSerie", "Data", "DataFim", "Valor"],
-    ).sort_values(["CodigoSerie", "Data"]).reset_index(drop=True)
-
-    if tidy:
-        long = df[["Data", "CodigoSerie", "Valor", "DataFim"]].copy()
-        if names is not None:
-            codigo_para_nome = {
-                codigo: nome for nome, codigo in names.items()
-            }
-            long["name"] = long["CodigoSerie"].map(codigo_para_nome)
-            long = long[["Data", "CodigoSerie", "name", "Valor", "DataFim"]]
-        return long
-
-    if df.empty:
-        wide = pd.DataFrame(index=pd.Index([], name="Data"), columns=codes)
-    else:
-        wide = (
-            df.pivot(index="Data", columns="CodigoSerie", values="Valor")
-            .reindex(columns=codes)
-            .sort_index()
-        )
-    wide.columns.name = None
-
-    if names is not None:
-        wide = wide.rename(columns={codigo: nome for nome, codigo in names.items()})
-
-    return wide
-
-
-def get_v2(
-    series: int | list[int] | dict[str, int],
-    start: str | None = None,
-    end: str | None = None,
-    tidy: bool = False,
-) -> pd.DataFrame:
-    """Consulta séries do SGS usando uma URL OData preparada pelo Requests.
-
-    Esta implementação alternativa mantém os parâmetros OData codificados
-    pelo Requests e normaliza espaços como `%20`, conforme exigido pelo
-    endpoint. Diferentemente de :func:`get`, converte as datas para
-    `datetime64[ns]`.
-
-    Parameters
-    ----------
-    series : int, list of int, or dict of str to int
-        Código de uma série, lista de códigos ou mapeamento de nomes para
-        códigos. Os códigos devem ser inteiros positivos e não repetidos.
-        Nomes fornecidos no dicionário são usados em `series_name` no formato
-        longo e como rótulos das colunas no formato largo.
-    start : str or None, default None
+        Códigos e, opcionalmente, nomes das séries solicitadas.
+    start : str or None
         Limite inferior inclusivo no formato `YYYY-MM-DD`.
-    end : str or None, default None
+    end : str or None
         Limite superior inclusivo no formato `YYYY-MM-DD`.
-    tidy : bool, default False
-        Se `False`, retorna uma tabela larga com as datas no índice. Se
-        `True`, retorna uma tabela longa. A coluna `series_name` só é incluída
-        quando `series` é um dicionário.
+    tidy : bool
+        Se `True`, retorna os valores em formato longo.
 
     Returns
     -------
     pandas.DataFrame
-        No formato largo, o índice se chama `Date` e tem dtype
-        `datetime64[ns]`; as colunas correspondem às séries solicitadas.
-        No formato longo, a coluna `Date` tem dtype `datetime64[ns]`, seguida
-        por `series_name` (se os nomes foram informados), `series_code` e
-        `value`.
+        Resultado padronizado conforme o valor de `tidy`.
 
     Raises
     ------
@@ -335,21 +180,6 @@ def get_v2(
         Se ocorrer uma falha de transporte HTTP ou uma resposta HTTP de erro.
     KeyError
         Se a resposta JSON não contiver a chave `value`.
-
-    Examples
-    --------
-    Consultar uma série usando seu nome:
-
-    >>> import sgspy as sgs
-    >>> ipca = sgs.get_v2({"ipca": 433})
-    >>> ipca.index.name
-    'Date'
-
-    Obter dados longos para uma lista de códigos:
-
-    >>> dados = sgs.get_v2([433, 1], tidy=True)
-    >>> dados.columns.tolist()
-    ['Date', 'series_code', 'value']
     """
     codes, names = _normalizar_series(series)
     start = _validar_data(start, "start")
@@ -437,3 +267,72 @@ def get_v2(
         wide = wide.rename(columns={codigo: nome for nome, codigo in names.items()})
 
     return wide
+
+
+def get(
+    series: int | list[int] | dict[str, int],
+    start: str | None = None,
+    end: str | None = None,
+    tidy: bool = False,
+) -> pd.DataFrame:
+    """Consulta séries temporais do SGS usando a API OData.
+
+    Recupera os valores da API do Sistema Gerenciador de Séries Temporais
+    (SGS), do Banco Central do Brasil. A URL é preparada com os parâmetros
+    OData do Requests e espaços codificados como `%20`, conforme exigido pelo
+    endpoint. Resultados com mais de 500 registros são recuperados em páginas
+    dentro da mesma sessão HTTP.
+
+    Parameters
+    ----------
+    series : int, list of int, or dict of str to int
+        Código de uma série, lista de códigos ou mapeamento de nomes para
+        códigos. Os códigos devem ser inteiros positivos e não repetidos.
+        Nomes fornecidos no dicionário são usados em `series_name` no formato
+        longo e como rótulos das colunas no formato largo.
+    start : str or None, default None
+        Limite inferior inclusivo no formato `YYYY-MM-DD`.
+    end : str or None, default None
+        Limite superior inclusivo no formato `YYYY-MM-DD`.
+    tidy : bool, default False
+        Se `False`, retorna uma tabela larga com as datas no índice. Se
+        `True`, retorna uma tabela longa. A coluna `series_name` só é incluída
+        quando `series` é um dicionário.
+
+    Returns
+    -------
+    pandas.DataFrame
+        No formato largo, o índice se chama `Date` e tem dtype
+        `datetime64[ns]`; as colunas correspondem às séries solicitadas.
+        No formato longo, a coluna `Date` tem dtype `datetime64[ns]`, seguida
+        por `series_name` (se os nomes foram informados), `series_code` e
+        `value`.
+
+    Raises
+    ------
+    TypeError
+        Se os argumentos tiverem tipos inválidos.
+    ValueError
+        Se os códigos ou datas forem inválidos, ou se `start` for posterior
+        a `end`.
+    requests.exceptions.RequestException
+        Se ocorrer uma falha de transporte HTTP ou uma resposta HTTP de erro.
+    KeyError
+        Se a resposta JSON não contiver a chave `value`.
+
+    Examples
+    --------
+    Consultar uma série usando seu nome:
+
+    >>> import sgspy as sgs
+    >>> ipca = sgs.get({"ipca": 433})
+    >>> ipca.index.name
+    'Date'
+
+    Obter dados longos para uma lista de códigos:
+
+    >>> dados = sgs.get([433, 1], tidy=True)
+    >>> dados.columns.tolist()
+    ['Date', 'series_code', 'value']
+    """
+    return _consultar_sgs(series, start, end, tidy)

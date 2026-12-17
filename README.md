@@ -45,23 +45,22 @@ ipca_recente = sgs.get({"ipca": 433}, start="2020-01-01", end="2024-12-31")
 ```
 
 Use `tidy=True` para receber os dados em formato longo; quando a consulta usa
-um dicionário, a coluna `name` contém os nomes informados:
+um dicionário, a coluna `series_name` contém os nomes informados:
 
 ```python
 ipca_longo = sgs.get({"ipca": 433}, start="2020-01-01", tidy=True)
 ```
 
-## API v2 (experimental)
+## Formato do resultado
 
-`get_v2` é uma implementação alternativa; `get` permanece inalterada. A v2
-monta os parâmetros OData via `requests`. No formato largo, `Date` é o índice
-datetime do DataFrame. Com `tidy=True`, a coluna `Date` tem dtype
-`datetime64[ns]`; `series_name` só é incluída quando os nomes são informados
-por um dicionário:
+As datas são convertidas para `datetime64[ns]`. No formato largo, `Date` é o
+índice do DataFrame. Com `tidy=True`, os campos são `Date`, `series_code` e
+`value`; `series_name` é incluída quando os nomes são informados por um
+dicionário:
 
 ```python
-ipca_v2 = sgs.get_v2({"ipca": 433})
-ipca_longo_v2 = sgs.get_v2({"ipca": 433}, tidy=True)
+ipca = sgs.get({"ipca": 433})
+ipca_longo = sgs.get({"ipca": 433}, tidy=True)
 ```
 
 Para chamadas com um código ou lista de códigos, `tidy=True` retorna

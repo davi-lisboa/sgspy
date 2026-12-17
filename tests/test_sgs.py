@@ -15,6 +15,11 @@ class GetTests(TestCase):
         {"CodigoSerie": 1, "Data": "2026-02-01", "DataFim": None, "Valor": "11"},
     ]
 
+    def test_package_exports_only_get(self) -> None:
+        self.assertEqual(sgs.__all__, ["get"])
+        self.assertTrue(callable(sgs.get))
+        self.assertFalse(hasattr(sgs, "get_v2"))
+
     def test_supported_series_inputs_and_options(self) -> None:
         series_options = [
             (433, [433], None),
@@ -33,7 +38,12 @@ class GetTests(TestCase):
             date_options,
             (False, True),
         ):
-            with self.subTest(series=series, start=start, end=end, tidy=tidy):
+            with self.subTest(
+                series=series,
+                start=start,
+                end=end,
+                tidy=tidy,
+            ):
                 response = Mock()
                 response.json.return_value = {
                     "value": [
@@ -45,7 +55,12 @@ class GetTests(TestCase):
                 with patch("sgspy.sgs.requests.Session") as session_factory:
                     session = session_factory.return_value.__enter__.return_value
                     session.get.return_value = response
-                    result = sgs.get(series, start=start, end=end, tidy=tidy)
+                    result = sgs.get(
+                        series,
+                        start=start,
+                        end=end,
+                        tidy=tidy,
+                    )
 
                 expected_filter = f"CodigoSerie in ({','.join(map(str, codes))})"
                 if start is not None:
@@ -74,26 +89,27 @@ class GetTests(TestCase):
                             record["Data"],
                         ),
                     )
-                    expected_columns = ["Data", "CodigoSerie"]
+                    expected_columns = ["Date"]
                     if names is not None:
-                        expected_columns.append("name")
-                    expected_columns.extend(["Valor", "DataFim"])
+                        expected_columns.append("series_name")
+                    expected_columns.extend(["series_code", "value"])
                     self.assertEqual(list(result.columns), expected_columns)
+                    self.assertEqual(str(result["Date"].dtype), "datetime64[ns]")
                     self.assertEqual(
-                        result["Data"].tolist(),
+                        result["Date"].dt.strftime("%Y-%m-%d").tolist(),
                         [record["Data"] for record in expected_records],
                     )
                     self.assertEqual(
-                        result["CodigoSerie"].tolist(),
+                        result["series_code"].tolist(),
                         [code for code in tidy_codes for _ in range(2)],
                     )
                     self.assertEqual(
-                        result["Valor"].tolist(),
+                        result["value"].tolist(),
                         [record["Valor"] for record in expected_records],
                     )
                     if names is not None:
                         self.assertEqual(
-                            result["name"].tolist(),
+                            result["series_name"].tolist(),
                             [
                                 names[code]
                                 for code in tidy_codes
@@ -106,7 +122,8 @@ class GetTests(TestCase):
                         for code in codes
                     ]
                     self.assertEqual(list(result.columns), expected_columns)
-                    self.assertEqual(result.index.name, "Data")
+                    self.assertEqual(result.index.name, "Date")
+                    self.assertEqual(str(result.index.dtype), "datetime64[ns]")
                     expected_values = [
                         "4.5" if code == 433 else "10"
                         for code in codes
@@ -116,7 +133,7 @@ class GetTests(TestCase):
                         expected_values,
                     )
 
-    def test_get_v2_uses_params_and_returns_datetime_index(self) -> None:
+    def test_get_uses_params_and_returns_datetime_index(self) -> None:
         response = Mock()
         response.json.return_value = {
             "value": [
@@ -128,7 +145,7 @@ class GetTests(TestCase):
         with patch("sgspy.sgs.requests.Session") as session_factory:
             session = session_factory.return_value.__enter__.return_value
             session.get.return_value = response
-            result = sgs.get_v2({"ipca": 433}, start="2026-01-01")
+            result = sgs.get({"ipca": 433}, start="2026-01-01")
 
         session_factory.assert_called_once_with()
         session.get.assert_called_once()
@@ -145,18 +162,15 @@ class GetTests(TestCase):
         self.assertEqual(result.index.name, "Date")
         self.assertEqual(str(result.index.dtype), "datetime64[ns]")
 
-    def test_get_v2_tidy_schema_depends_on_available_names(self) -> None:
+    def test_get_tidy_schema_depends_on_available_names(self) -> None:
         response = Mock()
         response.json.return_value = {"value": self.records}
 
         with patch("sgspy.sgs.requests.Session") as session_factory:
             session = session_factory.return_value.__enter__.return_value
             session.get.return_value = response
-            named = sgs.get_v2(
-                {"ipca": 433, "selic": 1},
-                tidy=True,
-            )
-            unnamed = sgs.get_v2([433, 1], tidy=True)
+            named = sgs.get({"ipca": 433, "selic": 1}, tidy=True)
+            unnamed = sgs.get([433, 1], tidy=True)
 
         self.assertEqual(
             list(named.columns),
@@ -173,7 +187,7 @@ class GetTests(TestCase):
         self.assertEqual(str(named["Date"].dtype), "datetime64[ns]")
         self.assertEqual(str(unnamed["Date"].dtype), "datetime64[ns]")
 
-    def test_pagination_reuses_session_for_each_api(self) -> None:
+    def test_pagination_reuses_session(self) -> None:
         full_page = [
             {
                 "CodigoSerie": 433,
@@ -190,26 +204,24 @@ class GetTests(TestCase):
             "Valor": "500",
         }
 
-        for getter in (sgs.get, sgs.get_v2):
-            with self.subTest(getter=getter.__name__):
-                first_response = Mock()
-                first_response.json.return_value = {"value": full_page}
-                final_response = Mock()
-                final_response.json.return_value = {"value": [final_record]}
+        first_response = Mock()
+        first_response.json.return_value = {"value": full_page}
+        final_response = Mock()
+        final_response.json.return_value = {"value": [final_record]}
 
-                with patch("sgspy.sgs.requests.Session") as session_factory:
-                    session = session_factory.return_value.__enter__.return_value
-                    session.get.side_effect = [first_response, final_response]
-                    result = getter(433, tidy=True)
+        with patch("sgspy.sgs.requests.Session") as session_factory:
+            session = session_factory.return_value.__enter__.return_value
+            session.get.side_effect = [first_response, final_response]
+            result = sgs.get(433, tidy=True)
 
-                self.assertEqual(session_factory.call_count, 1)
-                self.assertEqual(session.get.call_count, 2)
-                self.assertEqual(
-                    [call.kwargs["timeout"] for call in session.get.call_args_list],
-                    [30, 30],
-                )
-                session_factory.return_value.__exit__.assert_called_once()
-                self.assertEqual(len(result), 501)
+        self.assertEqual(session_factory.call_count, 1)
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in session.get.call_args_list],
+            [30, 30],
+        )
+        session_factory.return_value.__exit__.assert_called_once()
+        self.assertEqual(len(result), 501)
 
 
 if __name__ == "__main__":
